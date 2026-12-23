@@ -1,3 +1,5 @@
+name: vpnservices
+
 services:
   headscale:
     image: headscale/headscale:0.27.1
