@@ -1,0 +1,57 @@
+services:
+  headscale:
+    image: headscale/headscale:0.27.1
+    command: serve
+    restart: unless-stopped
+    environment:
+      HEADSCALE_SERVER_URL: https://${HEADSCALE_DOMAIN:?Set HEADSCALE_DOMAIN}
+    volumes:
+      - ./headscale/config.yaml:/etc/headscale/config.yaml:ro
+      - headscale_data:/var/lib/headscale
+    healthcheck:
+      test: ["CMD", "headscale", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2.10.2
+    restart: unless-stopped
+    environment:
+      HEADSCALE_DOMAIN: ${HEADSCALE_DOMAIN:?Set HEADSCALE_DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./headscale/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  amneziawg:
+    image: ghcr.io/ayastrebov/docker-amneziawg:3.1.20260812
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      SERVERURL: ${AMNEZIA_SERVER:?Set AMNEZIA_SERVER}
+      SERVERPORT: ${AMNEZIA_PORT:-51820}
+      PEERS: ${AMNEZIA_PEERS:?Set AMNEZIA_PEERS}
+      PEERDNS: auto
+      ALLOWEDIPS: 0.0.0.0/0
+      LOG_CONFS: "false"
+      AWG_VERSION: "2.0"
+    ports:
+      - "${AMNEZIA_PORT:-51820}:51820/udp"
+    sysctls:
+      net.ipv4.ip_forward: "1"
+      net.ipv4.conf.all.src_valid_mark: "1"
+    volumes:
+      - amnezia_data:/config
+
+volumes:
+  headscale_data:
+  caddy_data:
+  caddy_config:
+  amnezia_data:
