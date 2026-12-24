@@ -44,7 +44,7 @@ jobs:
       - name: Disable accepted subnet routes
         if: ${{ vars.DEPLOY_TRANSPORT == 'tailscale' }}
         run: sudo tailscale set --accept-routes=false
-      - name: Check Headscale peer visibility
+      - name: Check Headscale connectivity
         if: ${{ vars.DEPLOY_TRANSPORT == 'tailscale' }}
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
@@ -63,7 +63,18 @@ jobs:
           print("VPS visible as a peer:", bool(matches))
           if matches:
               print("VPS online:", matches[0].get("Online"))
+              print("VPS tags:", ", ".join(matches[0].get("Tags") or []) or "none")
           '
+          ip -4 route get "$VPS_HOST"
+          if ! tailscale netcheck; then
+            echo "::warning::Tailscale network check failed; inspect the output above"
+          fi
+          if ! tailscale ping --c=3 --timeout=5s --until-direct=false "$VPS_HOST"; then
+            echo "::warning::Tailscale discovery ping failed: direct/DERP connectivity is not established"
+          fi
+          if ! tailscale ping --tsmp --c=3 --timeout=5s "$VPS_HOST"; then
+            echo "::warning::Tailscale TSMP ping failed: inspect the tunnel and Headscale packet filters"
+          fi
       - name: Deploy over SSH
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
