@@ -38,7 +38,7 @@ jobs:
               -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
               "$VPS_USER@$VPS_HOST" '
                 set -eu
-                cd "$HOME/vpnservices"
+                cd /opt/vpnservices
                 test -f .env
                 tar -xzf -
                 docker compose config --quiet
