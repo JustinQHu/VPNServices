@@ -22,6 +22,7 @@ jobs:
         env:
           DEPLOY_TRANSPORT: ${{ vars.DEPLOY_TRANSPORT }}
           HEADSCALE_URL: ${{ vars.HEADSCALE_URL }}
+          TAILSCALE_VERSION: ${{ vars.TAILSCALE_VERSION }}
           VPS_HOST: ${{ secrets.VPS_HOST }}
         run: |
           set -euo pipefail
@@ -30,6 +31,15 @@ jobs:
             tailscale)
               [[ "$HEADSCALE_URL" =~ ^https://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?$ ]]
               python3 -c 'import ipaddress, os, sys; ip = ipaddress.ip_address(os.environ["VPS_HOST"]); sys.exit(0 if ip in ipaddress.ip_network("100.64.0.0/10") else "VPS_HOST must be a Tailscale IPv4 address")'
+              python3 - <<'PY'
+          import os, sys
+          from scripts.check_compatibility import MIN_TAILSCALE, parse_config_version
+          try:
+              if parse_config_version(os.environ["TAILSCALE_VERSION"]) < MIN_TAILSCALE:
+                  raise ValueError("TAILSCALE_VERSION must be at least 1.80.0")
+          except ValueError as error:
+              sys.exit(f"::error::Set the Actions variable TAILSCALE_VERSION to a supported stable version: {error}")
+          PY
               ;;
             *) echo "DEPLOY_TRANSPORT must be public or tailscale" >&2; exit 1 ;;
           esac
@@ -38,7 +48,7 @@ jobs:
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
           authkey: ${{ secrets.HEADSCALE_AUTH_KEY }}
-          version: 1.104.4
+          version: ${{ vars.TAILSCALE_VERSION }}
           args: --login-server=${{ vars.HEADSCALE_URL }} --accept-dns=false
           use-cache: 'false'
       - name: Disable accepted subnet routes
@@ -73,15 +83,14 @@ jobs:
             echo "::warning::Tailscale discovery ping failed: direct/DERP connectivity is not established"
           fi
           if ! tailscale ping --tsmp --c=3 --timeout=5s "$VPS_HOST"; then
-            echo "::warning::Tailscale TSMP ping failed: inspect the tunnel and Headscale packet filters"
+            echo "::warning::Tailscale TSMP ping failed: inspect the encrypted data path and VPS Tailscale state"
           fi
-      - name: Deploy over SSH
+      - name: Prepare SSH credentials
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
-          DEPLOY_TRANSPORT: ${{ vars.DEPLOY_TRANSPORT }}
         run: |
           set -euo pipefail
           [[ "$VPS_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
@@ -91,6 +100,14 @@ jobs:
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
           printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
+      - name: Check deployment compatibility
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          DEPLOY_TRANSPORT: ${{ vars.DEPLOY_TRANSPORT }}
+          TAILSCALE_VERSION: ${{ vars.TAILSCALE_VERSION }}
+        run: |
+          set -euo pipefail
           if [[ "$DEPLOY_TRANSPORT" == tailscale ]]; then
             connected=false
             for attempt in {1..12}; do
@@ -108,6 +125,55 @@ jobs:
               exit 1
             fi
           fi
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o ConnectTimeout=10 -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile=~/.ssh/known_hosts "$VPS_USER@$VPS_HOST" '
+              set -eu
+              cd /opt/vpnservices
+              test -f .env
+              environment=$(docker compose --env-file .env -f - config --environment)
+              target=$(printf "%s\n" "$environment" | sed -n "s/^HEADSCALE_VERSION=//p")
+              printf "HEADSCALE_VERSION=%s\n" "$target"
+              container=$(docker ps -aq \
+                --filter label=com.docker.compose.project=vpnservices \
+                --filter label=com.docker.compose.service=headscale)
+              current=""
+              if test -n "$container"; then
+                version=$(docker exec "$container" headscale version)
+                current=$(printf "%s\n" "$version" | sed -n "1s/^headscale version //p")
+                if test -z "$current"; then
+                  echo "Cannot determine running Headscale version" >&2
+                  exit 1
+                fi
+              else
+                volume=$(docker volume ls -q \
+                  --filter label=com.docker.compose.project=vpnservices \
+                  --filter label=com.docker.compose.volume=headscale_data)
+                if test -n "$volume"; then
+                  echo "Existing Headscale data has no container; recover it before checking upgrade compatibility" >&2
+                  exit 1
+                fi
+              fi
+              printf "CURRENT_HEADSCALE_VERSION=%s\n" "$current"
+              client=""
+              if command -v tailscale >/dev/null 2>&1; then
+                version=$(tailscale version)
+                client=$(printf "%s\n" "$version" | head -n 1)
+              fi
+              printf "VPS_TAILSCALE_VERSION=%s\n" "$client"
+            ' < compose.yaml > "$RUNNER_TEMP/vps-versions.env"
+          args=()
+          if [[ "$DEPLOY_TRANSPORT" == tailscale ]]; then
+            args+=(--private --runner-version "$TAILSCALE_VERSION")
+          fi
+          python3 scripts/check_compatibility.py \
+            --inventory "$RUNNER_TEMP/vps-versions.env" "${args[@]}"
+      - name: Deploy over SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          set -euo pipefail
           tar -czf - compose.yaml compose.nginx.yaml headscale/config.yaml headscale/policy.json headscale/Caddyfile headscale/nginx.conf |
             ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes \
               -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
@@ -118,5 +184,9 @@ jobs:
                 tar -xzf -
                 docker compose config --quiet
                 docker compose pull
-                docker compose up -d --force-recreate --wait --wait-timeout 120
+                if ! docker compose up -d --force-recreate --wait --wait-timeout 120; then
+                  docker compose ps --all
+                  docker compose logs --no-color --tail=100 headscale
+                  exit 1
+                fi
               '
