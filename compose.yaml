@@ -2,7 +2,7 @@ name: vpnservices
 
 services:
   headscale:
-    image: headscale/headscale:0.27.1
+    image: headscale/headscale:${HEADSCALE_VERSION:?Set HEADSCALE_VERSION in .env}
     command: serve
     restart: unless-stopped
     environment:

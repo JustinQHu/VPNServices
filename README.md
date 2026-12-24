@@ -82,6 +82,7 @@ port 22. Private mode enrolls an ephemeral runner in Headscale for each run.
 
    Edit `/opt/vpnservices/.env`, using [`.env.example`](.env.example) as a
    template. Set `HEADSCALE_DOMAIN` to the public DNS name for Headscale,
+   `HEADSCALE_VERSION` to `0.29.8` (or a reviewed compatible stable version),
    `AMNEZIA_SERVER` to the public IP or DNS name clients should use, and
    `AMNEZIA_PEERS` to a comma-separated list of peer names. `AMNEZIA_PORT`
    is the public UDP port and defaults to 51820. Open the selected UDP port
@@ -409,7 +410,7 @@ instead of browser enrollment. Treat this key as a secret; by default it
 expires after one hour and can enroll only one device. Generate another key
 for each additional device. This CLI option is not an iOS Terminal step.
 
-See the [Headscale v0.27.1 guide](https://github.com/juanfont/headscale/blob/v0.27.1/docs/usage/getting-started.md),
+See the [Headscale container guide](https://headscale.net/stable/setup/install/container/),
 [Tailscale custom-server instructions](https://tailscale.com/docs/how-to/set-up-custom-coordination-server),
 and [macOS CLI instructions](https://tailscale.com/kb/1080/cli) for upstream details.
 
@@ -588,11 +589,11 @@ Headscale node and ordinary OpenSSH; they do not enable Tailscale SSH.
 
    ```sh
    docker compose exec headscale headscale nodes tag --identifier VPS_NODE_ID --tags tag:vps
-   docker compose exec headscale headscale nodes list --tags
+   docker compose exec headscale headscale nodes list
    ```
 
-   Tagging replaces the node's existing forced tags; adapt this step if it
-   already has tags. Verify private SSH from the Mac again. For recovery, use
+   Tagging replaces the node's existing tags and removes user ownership; adapt
+   this step if it already has tags. Verify private SSH from the Mac again. For recovery, use
    the provider console to remove `HEADSCALE_POLICY_PATH` from `.env` and
    recreate Headscale. That temporarily restores the default allow-all policy.
    Policy changes need a Headscale reload or restart; deployments recreate it.
@@ -630,7 +631,9 @@ Headscale node and ordinary OpenSSH; they do not enable Tailscale SSH.
    Avoid starting a deployment while changing these settings.
 
    In **Secrets and variables > Actions > Variables**, set `HEADSCALE_URL` to
-   `https://YOUR_HEADSCALE_DOMAIN` and `DEPLOY_TRANSPORT` to `tailscale`.
+   `https://YOUR_HEADSCALE_DOMAIN`, `DEPLOY_TRANSPORT` to `tailscale`, and
+   `TAILSCALE_VERSION` to `1.106.6`. The runner version must be a stable
+   `MAJOR.MINOR.PATCH` value, not `latest`; it is required before enrollment.
    The URL must be HTTPS with a hostname and optional port, without a path.
    With the transport unset or set to `public`, the workflow retains the
    original public SSH behavior; an invalid transport fails. Private mode
@@ -646,7 +649,7 @@ Headscale node and ordinary OpenSSH; they do not enable Tailscale SSH.
    Headscale policy, runner logs, and VPS reachability. For SSH timeouts, inspect
    **Check Headscale connectivity**: the target route should use `tailscale0`.
    Discovery ping tests direct/DERP connectivity; TSMP ping tests the encrypted
-   data path and is subject to Tailscale packet filtering. Neither proves TCP
+   data path, not the TCP port 22 ACL. Neither proves TCP
    port 22 is reachable. If both pass but SSH times out, inspect the VPS's
    active Headscale policy and host firewall. Host-key or authentication errors
    instead point to `VPS_KNOWN_HOSTS`, `VPS_SSH_KEY`, or the deployment account.
@@ -654,10 +657,34 @@ Headscale node and ordinary OpenSSH; they do not enable Tailscale SSH.
    return to the SSH instructions and close public port 22, then run another
    deployment to verify the closed-port configuration.
 
-The workflow pins the Tailscale action and client version. Review updates and
+The workflow pins the Tailscale action; the Actions variable `TAILSCALE_VERSION`
+selects the runner client version. Review updates and
 Headscale client compatibility together. The deployment SSH key and runner
 enrollment key are separate credentials; the Docker-enabled deployment account
 has effectively root privileges even though the runner's network ACL is narrow.
+
+The VPS `.env` selects the Headscale image through `HEADSCALE_VERSION`, with
+**0.29.8** documented in `.env.example`. Existing installations must add this
+variable before deploying the updated Compose file; there is no hardcoded image
+fallback. Version 0.29.8 fixes mixed-version WireGuard handshakes involving
+Tailscale 1.106 clients. Existing 0.27 installations must
+follow the [Headscale upgrade guide](https://headscale.net/stable/setup/upgrade/):
+back up the stopped data volume and configuration, upgrade through 0.28.0, then
+upgrade to 0.29.8 using recovery access before deploying this version. Never run
+an older Headscale image against a migrated database. Update `HEADSCALE_VERSION`
+in the VPS `.env` when manually upgrading; deployments preserve this file.
+
+Before transferring files or restarting services, **Check deployment compatibility**
+reads the desired version using the new Compose template and the VPS `.env`,
+and inspects the existing Headscale container and host Tailscale client. It
+requires Headscale 0.29.8 or newer and Tailscale 1.80.0 or newer where used,
+rejects downgrades and major/minor migrations, and permits reviewed patch
+upgrades. Major/minor upgrades must be completed manually with backups first.
+Public first-time deployment permits no existing Headscale container only when
+there is no existing Headscale data volume; private deployment requires a
+running server and both client versions. Missing or invalid configuration fails
+the job. These are known version checks, not a guarantee of compatibility with
+every future release; review upstream notes and verify the tunnel and deployment.
 
 ### Tailscale full VPN with the VPS exit node
 
@@ -744,7 +771,7 @@ advertised. Enabling forwarding affects the host, not just the VPN.
    choosing **None** stops tunnelling. Do not assume a kill switch without
    testing your particular client and network.
 
-See [Headscale's exit-node instructions](https://headscale.net/0.27.1/ref/routes/#exit-node)
+See [Headscale's exit-node instructions](https://headscale.net/stable/ref/routes/#exit-node)
 and [Tailscale's Linux forwarding guidance](https://tailscale.com/docs/features/exit-nodes/how-to/setup).
 
 ### AmneziaVPN: prepare one configuration per device
