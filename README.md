@@ -248,6 +248,9 @@ host Nginx, not a containerized proxy.
    Certbot manages the certificate and adds TLS configuration to this virtual
    host. Keep its renewal timer enabled. If the domain already has a valid
    certificate and renewal setup, retain that configuration instead.
+   Keep public TCP 80 reachable for this HTTP-01 renewal setup, even after
+   closing public SSH. Redirect ordinary HTTP requests to HTTPS; closing
+   port 80 requires a different automated certificate challenge method.
 
 An Actions startup success checks the containers, not host Nginx or TLS.
 Complete the HTTPS health check above before connecting clients. If an earlier
@@ -654,8 +657,96 @@ Headscale node and ordinary OpenSSH; they do not enable Tailscale SSH.
    active Headscale policy and host firewall. Host-key or authentication errors
    instead point to `VPS_KNOWN_HOSTS`, `VPS_SSH_KEY`, or the deployment account.
    Keep recovery access until deployment works. If the run succeeds,
-   return to the SSH instructions and close public port 22, then run another
-   deployment to verify the closed-port configuration.
+   continue with the hardening step below, then run another deployment to
+   verify the closed-port configuration.
+
+5. **Close public SSH after private deployment succeeds (Ubuntu).** Do not
+   proceed based on a successful Headscale join or ping alone. Confirm the
+   entire private deployment is green, the Headscale HTTPS health check works,
+   and a new Mac SSH session to the VPS's Tailscale address succeeds. Keep
+   provider-console access and the existing sessions available throughout.
+
+   The recommended public inbound policy for this setup is:
+
+   - **TCP 22: closed** on every public IPv4 and IPv6 address. OpenSSH still
+     listens on port 22 and is allowed through `tailscale0`.
+   - **TCP 80: open** for Certbot HTTP-01 certificate renewal. Redirect ordinary
+     HTTP traffic to HTTPS. Port 80 is not used for private deployment.
+   - **TCP 443: open** for Headscale HTTPS and its client coordination protocol.
+   - **The configured Amnezia UDP port: open** (51820 by default). Closing it
+     would prevent public AmneziaVPN connections.
+
+   This intentionally keeps 80/443, not only 443. With the documented Nginx
+   and Certbot setup, closing 80 can silently break renewal and eventually
+   break Headscale access when the certificate expires. Bundled Caddy can use
+   TLS-ALPN-01 on 443, or Certbot can use automated DNS-01, but changing renewal
+   methods is a separate prerequisite before closing 80. Do not rely on an
+   already-issued certificate as proof that future renewal will work.
+
+   **On the Ubuntu VPS**, inspect the current UFW rules and add the private
+   SSH allowance before deleting any public allowance:
+
+   ```sh
+   sudo ufw status numbered
+   sudo ufw status verbose
+   sudo ufw allow in on tailscale0 to any port 22 proto tcp
+   sudo ufw status numbered
+   ```
+
+   Preserve or add explicit rules for the public services above. If absent,
+   add the TCP rules:
+
+   ```sh
+   sudo ufw allow 80/tcp
+   sudo ufw allow 443/tcp
+   ```
+
+   Preserve the rule for the actual `AMNEZIA_PORT` in the VPS `.env`, not an
+   assumed default. Remove each public SSH allow rule using its current
+   number with `sudo ufw delete NUMBER`. Re-list the rules after **every**
+   deletion because their numbers change. Keep the `tailscale0` SSH rule.
+   Review IPv6, source-restricted SSH allowances, and broad port ranges or
+   allow-all rules that also permit TCP 22.
+
+   Confirm UFW is active, has a default deny incoming policy, and covers the
+   public address families in use. Do not reset or blindly enable an inactive
+   firewall; reconcile existing rules first. Preserve exit-node forwarding
+   rules and outbound connectivity. Public SSH closure does not require
+   disabling `sshd` or changing its port.
+
+   **At the VPS provider firewall**, allow TCP 80/443 and the configured
+   Amnezia UDP port, and block unsolicited public TCP 22 for IPv4 and IPv6.
+   Remove any conflicting broader allowances. Docker-published ports can
+   bypass UFW, so the provider firewall is also important. Tailscale requires
+   outbound connectivity; blocking its direct inbound UDP path can make it
+   use DERP relays instead, with possible performance impact.
+
+   **Verify from both private and public paths.** First open a new private
+   SSH session from the Mac. Separately, use an external network with
+   Tailscale and Amnezia disconnected to test every VPS public address:
+
+   ```sh
+   nc -vz -w 5 VPS_PUBLIC_IPV4 22
+   nc -6 -vz -w 5 VPS_PUBLIC_IPV6 22
+   curl -I http://YOUR_HEADSCALE_DOMAIN
+   curl --fail https://YOUR_HEADSCALE_DOMAIN/health
+   ```
+
+   Skip the IPv6 command only if the VPS has no public IPv6 address. Public
+   port 22 must fail or time out; ordinary HTTP should redirect to HTTPS,
+   and the HTTPS health check must succeed. For host Nginx with Certbot,
+   verify renewal on the VPS after applying the firewall rules:
+
+   ```sh
+   sudo certbot renew --dry-run
+   ```
+
+   Keep the existing renewal timer enabled. Finally, reconnect Tailscale,
+   run a **new private deployment**, and verify AmneziaVPN still connects.
+   Repeat private SSH, HTTPS, and deployment checks after a planned reboot
+   with provider-console recovery available. If any check fails, stop
+   hardening and use the console to recover; do not add an unrestricted
+   public SSH exception.
 
 The workflow pins the Tailscale action; the Actions variable `TAILSCALE_VERSION`
 selects the runner client version. Review updates and
@@ -690,16 +781,43 @@ every future release; review upstream notes and verify the tunnel and deployment
 
 Complete VPS enrollment and the private deployment transition first. Tailscale
 exit-node traffic is separate from the AmneziaWG container. The example uses
-the Linux VPS host as the exit node and requires working public IPv4 **and**
+the **Ubuntu Linux VPS host** as the exit node, with the Mac and iPhone as
+clients, and requires working public IPv4 **and**
 IPv6 egress for dual-stack Internet access. Check with your provider before
 proceeding; do not claim dual-stack protection merely because the exit node is
-advertised. Enabling forwarding affects the host, not just the VPN.
+advertised. Enabling forwarding affects the host, not just the VPN. Run steps
+1 and 2 on the Ubuntu VPS, not on the Mac or inside the Headscale container.
 
-1. **Enable host IP forwarding.** Keep console access available. Check for an
+1. **Enable host IP forwarding on Ubuntu.** Keep console access available.
+   First check the host's Tailscale service, existing forwarding settings,
+   default routes, and UFW status:
+
+   ```sh
+   systemctl is-active tailscaled
+   tailscale status
+   sysctl net.ipv4.ip_forward net.ipv6.conf.all.forwarding
+   ip -4 route show default
+   ip -6 route show default
+   sudo ufw status verbose
+   curl -4 --fail https://icanhazip.com
+   curl -6 --fail https://icanhazip.com
+   ```
+
+   The service must be active and the VPS must already be enrolled. If the
+   installed service is inactive, start it with
+   `sudo systemctl enable --now tailscaled`. Record the VPS's public egress
+   addresses for comparison with the clients later.
+
+   Check for an
    existing forwarding configuration and firewall rules first; do not overwrite
-   them. For a systemd Linux host, create or edit an appropriate file under
-   `/etc/sysctl.d/`, for example with `sudoedit
-   /etc/sysctl.d/99-vpnservices-tailscale.conf`, and include:
+   them. Ubuntu uses systemd and persistent sysctl files under `/etc/sysctl.d/`.
+   Create or edit the dedicated file:
+
+   ```sh
+   sudoedit /etc/sysctl.d/99-vpnservices-tailscale.conf
+   ```
+
+   Include:
 
    ```text
    net.ipv4.ip_forward = 1
@@ -716,16 +834,24 @@ advertised. Enabling forwarding affects the host, not just the VPN.
    Enabling IPv6 forwarding can disable router-advertisement-based default
    routes. If the provider uses router advertisements, configure the external
    interface to accept them while forwarding according to the provider's
-   instructions, then verify the VPS still has working IPv6. Check host and
+   instructions, then verify the VPS still has working IPv6. On Ubuntu, keep
+   any persistent interface changes consistent with the existing Netplan or
+   systemd-networkd configuration; do not replace the provider's networking
+   configuration. Check host and
    provider firewall forwarding/NAT policies as well; do not reset existing
    firewall or Docker rules. Ensure your firewall denies unintended forwarding
    by default. Tailscale manages its own NAT in normal Linux kernel networking
    mode, but restrictive forwarding rules can still block the exit node.
+   UFW's forwarded-traffic policy is separate from its incoming SSH rules:
+   allowing SSH on `tailscale0` does not prove exit-node forwarding works.
+   Do not disable UFW or globally allow forwarded traffic as a shortcut.
+   Repeat the VPS's IPv4/IPv6 egress tests after enabling forwarding.
 
-2. **Advertise and approve the exit node.** On the VPS:
+2. **Advertise and approve the exit node on the Ubuntu VPS.** The host's
+   `tailscaled` advertises the routes; the Headscale container approves them:
 
    ```sh
-   sudo tailscale set --advertise-exit-node
+   sudo tailscale set --accept-dns=false --advertise-exit-node
    cd /opt/vpnservices
    docker compose exec headscale headscale nodes list-routes
    ```
@@ -744,8 +870,11 @@ advertised. Enabling forwarding affects the host, not just the VPN.
    those existing routes in the comma-separated list. Confirm both default
    routes are approved and available. The bundled policy permits untagged
    member devices to use exit nodes, not the CI runner.
+   Do not set `--exit-node` on the VPS itself; that option is for clients
+   consuming another node's exit routes. Public SSH can remain closed.
 
-3. **Select the VPS on each device.** Disconnect AmneziaVPN first. On macOS,
+3. **Select the VPS on the Mac and iPhone.** These are client-side steps.
+   Disconnect AmneziaVPN first. On macOS,
    open the Tailscale menu, choose **Exit Nodes**, then select the VPS. On iOS,
    open Tailscale, choose **Exit Node**, and select the VPS. Each device opts
    in separately; selecting **None** stops exit-node routing while preserving
@@ -762,7 +891,8 @@ advertised. Enabling forwarding affects the host, not just the VPN.
    curl -6 --fail https://icanhazip.com
    ```
 
-   Compare with the VPS's own public egress addresses. Repeat on Wi-Fi and
+   Compare with the Ubuntu VPS's public egress addresses recorded in step 1.
+   Repeat on Wi-Fi and
    cellular where available, including an IPv6-capable network. If IPv6
    fails, leaks, or cannot be verified, do not rely on this as a dual-stack
    full VPN; fix VPS IPv6 and firewall routing first. Check DNS resolution
