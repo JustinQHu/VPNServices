@@ -643,7 +643,14 @@ Headscale node and ordinary OpenSSH; they do not enable Tailscale SSH.
    then verify the VPS containers and private SSH again. The action logs out
    the ephemeral runner at job completion; check `headscale nodes list` if
    troubleshooting. If enrollment fails, check the key's expiry, tags, URL,
-   Headscale policy, runner logs, and VPS reachability. If the run succeeds,
+   Headscale policy, runner logs, and VPS reachability. For SSH timeouts, inspect
+   **Check Headscale connectivity**: the target route should use `tailscale0`.
+   Discovery ping tests direct/DERP connectivity; TSMP ping tests the encrypted
+   data path and is subject to Tailscale packet filtering. Neither proves TCP
+   port 22 is reachable. If both pass but SSH times out, inspect the VPS's
+   active Headscale policy and host firewall. Host-key or authentication errors
+   instead point to `VPS_KNOWN_HOSTS`, `VPS_SSH_KEY`, or the deployment account.
+   Keep recovery access until deployment works. If the run succeeds,
    return to the SSH instructions and close public port 22, then run another
    deployment to verify the closed-port configuration.
 
