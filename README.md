@@ -33,6 +33,29 @@ The supplied AmneziaWG configuration does **not** tunnel IPv6. IPv6 traffic
 can bypass the VPN, so an IPv4 address check alone does not establish
 full-tunnel coverage.
 
+## Recommended clients
+
+Choose the client for the service you want to use. PC includes Windows and
+Linux; all downloads below are from the respective project's official sites.
+
+| Platform | Headscale private network | AmneziaWG VPN |
+| --- | --- | --- |
+| Windows PC | [Tailscale for Windows](https://tailscale.com/download/windows) | [AmneziaVPN for Windows](https://amnezia.org/downloads) |
+| Linux PC | [Tailscale for Linux](https://tailscale.com/download/linux) | [AmneziaVPN for Linux](https://amnezia.org/downloads) |
+| Mac | [Tailscale for macOS](https://tailscale.com/download/mac) | [AmneziaVPN for macOS](https://amnezia.org/downloads) |
+| iOS | [Tailscale for iOS](https://tailscale.com/download/ios) | [AmneziaVPN for iOS](https://amnezia.org/downloads) |
+| Android | [Tailscale for Android](https://tailscale.com/download/android) | [AmneziaVPN for Android](https://amnezia.org/downloads) |
+
+- In Tailscale, configure your Headscale URL as a
+  [custom coordination server](https://tailscale.com/docs/how-to/set-up-custom-coordination-server)
+  and enroll the device. On Windows and Linux, use the Tailscale CLI to set
+  the server URL; on Android, select **Use an alternate server** in the app.
+- Use an AmneziaVPN release compatible with AmneziaWG 2.0 (4.8.12.9 or later)
+  and import a different generated peer configuration for each device. The
+  standard WireGuard client does not support this configuration.
+- The two services are separate; switching between them may require
+  disconnecting the other VPN, especially on mobile devices.
+
 ## Deployment
 
 See [DEPLOYMENT.md](DEPLOYMENT.md) for prerequisites, GitHub Actions and manual
