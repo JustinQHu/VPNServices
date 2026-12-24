@@ -44,6 +44,26 @@ jobs:
       - name: Disable accepted subnet routes
         if: ${{ vars.DEPLOY_TRANSPORT == 'tailscale' }}
         run: sudo tailscale set --accept-routes=false
+      - name: Check Headscale peer visibility
+        if: ${{ vars.DEPLOY_TRANSPORT == 'tailscale' }}
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          set -euo pipefail
+          tailscale status --json | python3 -c '
+          import json, os, sys
+          status = json.load(sys.stdin)
+          self_node = status.get("Self") or {}
+          target = os.environ["VPS_HOST"]
+          peers = (status.get("Peer") or {}).values()
+          matches = [peer for peer in peers if target in (peer.get("TailscaleIPs") or [])]
+          print("Tailscale state:", status.get("BackendState"))
+          print("Runner addresses:", ", ".join(self_node.get("TailscaleIPs") or []) or "none")
+          print("Runner tags:", ", ".join(self_node.get("Tags") or []) or "none")
+          print("VPS visible as a peer:", bool(matches))
+          if matches:
+              print("VPS online:", matches[0].get("Online"))
+          '
       - name: Deploy over SSH
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
