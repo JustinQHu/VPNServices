@@ -438,7 +438,7 @@ successful run before closing public SSH.
 
    ```sh
    sudo systemctl enable --now tailscaled
-   sudo tailscale up --login-server=https://YOUR_HEADSCALE_DOMAIN
+   sudo tailscale up --login-server=https://YOUR_HEADSCALE_DOMAIN --accept-dns=false
    ```
 
    Open the URL printed by the command on your Mac. In a second VPS terminal
@@ -460,7 +460,11 @@ successful run before closing public SSH.
    systemctl is-active tailscaled
    ```
 
-   Use the VPS's `100.x.y.z` address as `VPS_TAILSCALE_IP` below.
+   Use the VPS's `100.x.y.z` address as `VPS_TAILSCALE_IP` below. The host
+   keeps its existing DNS configuration; MagicDNS is disabled in this stack.
+   For an already enrolled VPS, apply this preference with
+   `sudo tailscale set --accept-dns=false`. Verify host DNS still works, for
+   example with `getent ahostsv4 ghcr.io`, before continuing.
 
 2. **Verify SSH privately before changing firewalls.** On the VPS console,
    obtain the existing OpenSSH host-key fingerprint:
@@ -631,6 +635,8 @@ Headscale node and ordinary OpenSSH; they do not enable Tailscale SSH.
    With the transport unset or set to `public`, the workflow retains the
    original public SSH behavior; an invalid transport fails. Private mode
    requires a Tailscale IPv4 target and does not fall back to public SSH.
+   Set `DEPLOY_TRANSPORT` as an Actions **variable**, not a secret: if it is
+   missing, the workflow skips **Join Headscale** and uses public mode.
 
 4. **Test the transition.** Run **Actions > Deploy VPN services > Run
    workflow** on `main`. Confirm the Headscale join and deployment succeed,

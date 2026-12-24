@@ -39,8 +39,11 @@ jobs:
         with:
           authkey: ${{ secrets.HEADSCALE_AUTH_KEY }}
           version: 1.104.4
-          args: --login-server=${{ vars.HEADSCALE_URL }} --accept-routes=false --accept-dns=false
+          args: --login-server=${{ vars.HEADSCALE_URL }} --accept-dns=false
           use-cache: 'false'
+      - name: Disable accepted subnet routes
+        if: ${{ vars.DEPLOY_TRANSPORT == 'tailscale' }}
+        run: sudo tailscale set --accept-routes=false
       - name: Deploy over SSH
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
