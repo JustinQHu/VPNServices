@@ -25,6 +25,7 @@ the Tailscale exit node are optional follow-on steps.
   Docker without sudo; Docker access is effectively root access.
 - A public DNS A record (and AAAA only if IPv6 works) for the Headscale domain
   pointing to the VPS. By default, Caddy obtains and renews its HTTPS certificate.
+  Headplane is available under `/admin/` on the same hostname when using host Nginx.
 - Initially allow TCP 22 for setup, as well as TCP 80 and 443 and the selected
   Amnezia UDP port in the VPS and provider firewalls. Restrict SSH access.
   After setup, follow [SSH to the VPS over Tailscale](#ssh-to-the-vps-over-tailscale)
@@ -97,7 +98,8 @@ port 22. Private mode enrolls an ephemeral runner in Headscale for each run.
    is the public UDP port and defaults to 51820. Open the selected UDP port
    in both firewalls. Keep `.env`, keys, and generated client configurations
    out of Git. If Nginx already owns ports 80/443, set up
-   [Nginx mode](#existing-host-nginx-proxy) before deployment.
+   [Nginx mode](#existing-host-nginx-proxy) before deployment; its Headplane
+   version and cookie secret are configured in that section.
 
 3. **Create a dedicated SSH key on your computer.** Do not overwrite an
    existing key. For example:
@@ -184,8 +186,8 @@ port 22. Private mode enrolls an ephemeral runner in Headscale for each run.
    host key, `.env`, firewall rules, and the service logs described in
    [Operations](#operations).
 
-The workflow transfers only Compose and proxy/Headscale configuration, including
-the optional access policy, validates the
+The workflow transfers Compose and proxy/Headscale/Headplane configuration,
+including the optional access policy, validates the
 Compose file, pulls images and recreates containers. It leaves `.env` and
 Docker volumes on the VPS; recreation causes a brief interruption. Changes to
 `.env` require another deployment. Protect the `main` branch and deployment
@@ -196,14 +198,19 @@ privileges on the VPS.
 
 If Nginx already serves ports 80 and 443 directly on the VPS, keep it running.
 Use the Compose override to disable bundled Caddy and publish Headscale only at
-`127.0.0.1:18080`. Do not open port 18080 in the firewall. This mode is for
-host Nginx, not a containerized proxy.
+`127.0.0.1:18080` and Headplane at `127.0.0.1:13000`. Do not open either port
+in the firewall. This mode is for host Nginx, not a containerized proxy.
 
 1. In `/opt/vpnservices/.env`, add:
 
    ```dotenv
    COMPOSE_FILE=compose.yaml:compose.nginx.yaml
    ```
+
+   Set `HEADPLANE_VERSION` to `0.8.3` (or a reviewed stable version) and set
+   `HEADPLANE_COOKIE_SECRET` to the output of `openssl rand -base64 24`.
+   Existing deployments must add both values to `.env` before deploying the
+   updated Compose files.
 
    Keep `HEADSCALE_DOMAIN` set to the public Headscale hostname. Leave
    `COMPOSE_PROFILES` unset; do not enable the `bundled-caddy` profile.
@@ -226,6 +233,7 @@ host Nginx, not a containerized proxy.
    cd /opt/vpnservices
    docker compose ps
    curl --fail http://127.0.0.1:18080/health
+   curl --fail http://127.0.0.1:13000/admin/
    ```
 
 3. Add a **new**, dedicated Nginx virtual host for the Headscale domain; do not
@@ -243,8 +251,9 @@ host Nginx, not a containerized proxy.
 
    Other distributions may use `/etc/nginx/conf.d/headscale.conf` instead;
    place the server block in the directory included by your Nginx installation.
-   If the domain already has a virtual host, merge the template's `location /`
-   into that host instead of creating a duplicate. Preserve its TLS settings.
+   If the domain already has a virtual host, merge the template's `location = /admin`,
+   `location /admin/`, and `location /` blocks into that host instead of
+   creating a duplicate. Preserve its TLS settings.
    The proxy configuration includes the HTTP/1.1 upgrade headers required by
    Headscale's client protocol.
 
@@ -265,6 +274,20 @@ host Nginx, not a containerized proxy.
    closing public SSH. Redirect ordinary HTTP requests to HTTPS; closing
    port 80 requires a different automated certificate challenge method.
 
+5. Open `https://<HEADSCALE_DOMAIN>/admin/` and sign in with a Headscale API
+   key. Create one on the VPS with a limited lifetime:
+
+   ```sh
+   cd /opt/vpnservices
+   docker compose exec headscale headscale apikeys create --expiration 90d
+   ```
+
+   Headplane uses that key for its session; treat it as an administrator
+   credential. The deployment intentionally does not mount the Docker socket
+   or grant write access to Headscale's configuration. This supports managing
+   devices while keeping Headplane isolated; editing Headscale network
+   settings from the UI requires additional privileges and setup.
+
 An Actions startup success checks the containers, not host Nginx or TLS.
 Complete the HTTPS health check above before connecting clients. If an earlier
 deployment failed with `address already in use` on port 80/443, rerunning the
@@ -283,6 +306,8 @@ cp /path/to/VPNServices/compose.yaml /opt/vpnservices/
 cp /path/to/VPNServices/compose.nginx.yaml /opt/vpnservices/
 mkdir -p /opt/vpnservices/headscale
 cp -R /path/to/VPNServices/headscale/. /opt/vpnservices/headscale/
+mkdir -p /opt/vpnservices/headplane
+cp /path/to/VPNServices/headplane/config.yaml /opt/vpnservices/headplane/
 cd /opt/vpnservices
 docker compose config --quiet
 docker compose up -d
