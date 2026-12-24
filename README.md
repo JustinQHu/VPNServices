@@ -14,9 +14,10 @@ and reverse proxy setup is community-supported rather than officially supported.
   working outbound DNS and HTTPS. The deployment user must be able to run
   Docker without sudo; Docker access is effectively root access.
 - A public DNS A record (and AAAA only if IPv6 works) for the Headscale domain
-  pointing to the VPS. Caddy obtains and renews its HTTPS certificate.
+  pointing to the VPS. By default, Caddy obtains and renews its HTTPS certificate.
 - Allow TCP 22, 80 and 443 and the selected Amnezia UDP port in the VPS and
-  provider firewalls. Ports 80 and 443 must be free. Restrict SSH access.
+  provider firewalls. Ports 80 and 443 must be free for bundled Caddy, or use
+  [an existing host Nginx proxy](#existing-host-nginx-proxy). Restrict SSH access.
 - The VPS must be able to reach the Tailscale public DERP map over HTTPS.
   Headscale uses public DERP relays when direct connections fail.
 
@@ -75,7 +76,8 @@ started manually on `main`. Complete these steps before the first deployment:
    `AMNEZIA_PEERS` to a comma-separated list of peer names. `AMNEZIA_PORT`
    is the public UDP port and defaults to 51820. Open the selected UDP port
    in both firewalls. Keep `.env`, keys, and generated client configurations
-   out of Git.
+   out of Git. If Nginx already owns ports 80/443, set up
+   [Nginx mode](#existing-host-nginx-proxy) before deployment.
 
 3. **Create a dedicated SSH key on your computer.** Do not overwrite an
    existing key. For example:
@@ -160,12 +162,86 @@ started manually on `main`. Complete these steps before the first deployment:
    run fails, check its Actions logs, SSH access and host key, `.env`, firewall
    rules, and the service logs described in [Operations](#operations).
 
-The workflow transfers only Compose and Headscale configuration, validates the
+The workflow transfers only Compose and proxy/Headscale configuration, validates the
 Compose file, pulls images and recreates containers. It leaves `.env` and
 Docker volumes on the VPS; recreation causes a brief interruption. Changes to
 `.env` require another deployment. Protect the `main` branch and deployment
 secrets, since changes to the workflow or Compose file can execute with Docker
 privileges on the VPS.
+
+## Existing host Nginx proxy
+
+If Nginx already serves ports 80 and 443 directly on the VPS, keep it running.
+Use the Compose override to disable bundled Caddy and publish Headscale only at
+`127.0.0.1:18080`. Do not open port 18080 in the firewall. This mode is for
+host Nginx, not a containerized proxy.
+
+1. In `/opt/vpnservices/.env`, add:
+
+   ```dotenv
+   COMPOSE_FILE=compose.yaml:compose.nginx.yaml
+   ```
+
+   Keep `HEADSCALE_DOMAIN` set to the public Headscale hostname. Leave
+   `COMPOSE_PROFILES` unset; do not enable the `bundled-caddy` profile.
+   If bundled Caddy was previously deployed or failed to start, stop only
+   that service using the base file (this leaves Nginx and VPN data untouched):
+
+   ```sh
+   cd /opt/vpnservices
+   docker compose -f compose.yaml stop caddy
+   ```
+
+2. Deploy the updated repository through Actions. The workflow now transfers
+   `compose.nginx.yaml` and the Nginx template as well. Compose reads
+   `COMPOSE_FILE` from the VPS `.env` automatically, including for subsequent
+   `docker compose` commands. Confirm Headscale is available locally:
+
+   ```sh
+   cd /opt/vpnservices
+   docker compose ps
+   curl --fail http://127.0.0.1:18080/health
+   ```
+
+3. Add a **new**, dedicated Nginx virtual host for the Headscale domain; do not
+   overwrite existing sites. For a Debian/Ubuntu Nginx installation using
+   `sites-available` and `sites-enabled`, first check that neither destination
+   below already exists. Copy the template, then edit its `server_name` to
+   exactly match `HEADSCALE_DOMAIN`:
+
+   ```sh
+   sudo cp -i /opt/vpnservices/headscale/nginx.conf /etc/nginx/sites-available/headscale
+   sudoedit /etc/nginx/sites-available/headscale
+   sudo ln -s /etc/nginx/sites-available/headscale /etc/nginx/sites-enabled/headscale
+   sudo nginx -t && sudo systemctl reload nginx
+   ```
+
+   Other distributions may use `/etc/nginx/conf.d/headscale.conf` instead;
+   place the server block in the directory included by your Nginx installation.
+   If the domain already has a virtual host, merge the template's `location /`
+   into that host instead of creating a duplicate. Preserve its TLS settings.
+   The proxy configuration includes the HTTP/1.1 upgrade headers required by
+   Headscale's client protocol.
+
+4. With DNS pointing to the VPS and port 80 reachable, use the existing Certbot
+   Nginx plugin to enable HTTPS. Replace the example hostname:
+
+   ```sh
+   sudo certbot --nginx -d headscale.example.com --redirect
+   sudo nginx -t
+   curl --fail https://headscale.example.com/health
+   sudo certbot renew --dry-run
+   ```
+
+   Certbot manages the certificate and adds TLS configuration to this virtual
+   host. Keep its renewal timer enabled. If the domain already has a valid
+   certificate and renewal setup, retain that configuration instead.
+
+An Actions startup success checks the containers, not host Nginx or TLS.
+Complete the HTTPS health check above before connecting clients. If an earlier
+deployment failed with `address already in use` on port 80/443, rerunning the
+old workflow alone will not resolve it: deploy the override and set
+`COMPOSE_FILE` as described above.
 
 ## Manual deployment
 
@@ -174,6 +250,7 @@ repository and copy its Compose file and Headscale configuration:
 
 ```sh
 cp /path/to/VPNServices/compose.yaml /opt/vpnservices/
+cp /path/to/VPNServices/compose.nginx.yaml /opt/vpnservices/
 cp -r /path/to/VPNServices/headscale /opt/vpnservices/
 cd /opt/vpnservices
 docker compose config --quiet
