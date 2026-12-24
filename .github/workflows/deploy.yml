@@ -174,7 +174,7 @@ jobs:
           VPS_USER: ${{ secrets.VPS_USER }}
         run: |
           set -euo pipefail
-          tar -czf - compose.yaml compose.nginx.yaml headscale/config.yaml headscale/policy.json headscale/Caddyfile headscale/nginx.conf |
+          tar -czf - compose.yaml compose.nginx.yaml headscale/config.yaml headscale/policy.json headscale/Caddyfile headscale/nginx.conf headplane/config.yaml |
             ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes \
               -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
               "$VPS_USER@$VPS_HOST" '
@@ -186,7 +186,7 @@ jobs:
                 docker compose pull
                 if ! docker compose up -d --force-recreate --wait --wait-timeout 120; then
                   docker compose ps --all
-                  docker compose logs --no-color --tail=100 headscale
+                  docker compose logs --no-color --tail=100
                   exit 1
                 fi
               '

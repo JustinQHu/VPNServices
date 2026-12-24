@@ -3,7 +3,7 @@
 VPNServices runs two independent VPN services on a Linux VPS using Docker
 Compose: Headscale for managing a private network of devices, and AmneziaWG
 for a traditional client-to-server VPN that routes Internet traffic through
-the VPS.
+the VPS. Host Nginx deployments can add Headplane as a management UI.
 
 ## Headscale and Tailscale
 
@@ -12,7 +12,9 @@ the VPS.
 and enroll them with Headscale to connect them in a private network. The VPS
 host can also be enrolled for remote SSH access and private GitHub Actions
 deployments. Optionally, it can act as an exit node, routing participating
-clients' Internet traffic through the VPS.
+clients' Internet traffic through the VPS. Headplane provides a web interface
+for managing Headscale devices; it is available at `/admin/` on the Headscale
+hostname when deployed with the host Nginx proxy.
 
 Headscale coordinates connections; it does not automatically enroll the VPS
 host as a device. Connections may use public DERP relays when direct connections
