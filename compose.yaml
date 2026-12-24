@@ -7,8 +7,10 @@ services:
     restart: unless-stopped
     environment:
       HEADSCALE_SERVER_URL: https://${HEADSCALE_DOMAIN:?Set HEADSCALE_DOMAIN}
+      HEADSCALE_POLICY_PATH: ${HEADSCALE_POLICY_PATH:-}
     volumes:
       - ./headscale/config.yaml:/etc/headscale/config.yaml:ro
+      - ./headscale/policy.json:/etc/headscale/policy.json:ro
       - headscale_data:/var/lib/headscale
     healthcheck:
       test: ["CMD", "headscale", "health"]

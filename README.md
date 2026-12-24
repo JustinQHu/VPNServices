@@ -1,8 +1,9 @@
 # VPNServices
 
 Deploy independent Headscale and AmneziaWG services on a VPS with Docker Compose.
-Headscale coordinates Tailscale clients; AmneziaWG is an AmneziaVPN-compatible
-VPN, not a Headscale client. This uses the community-maintained
+Headscale coordinates Tailscale clients; the separately enrolled VPS host can
+provide private SSH and act as a Tailscale exit node. AmneziaWG is an
+AmneziaVPN-compatible VPN, not a Headscale client. This uses the community-maintained
 [docker-amneziawg](https://github.com/AYastrebov/docker-amneziawg/tree/v3.1.20260812)
 image, not the official AmneziaVPN app's SSH installer. Only AmneziaWG is
 provided, not the other protocols managed by that app. Headscale's container
@@ -15,9 +16,13 @@ and reverse proxy setup is community-supported rather than officially supported.
   Docker without sudo; Docker access is effectively root access.
 - A public DNS A record (and AAAA only if IPv6 works) for the Headscale domain
   pointing to the VPS. By default, Caddy obtains and renews its HTTPS certificate.
-- Allow TCP 22, 80 and 443 and the selected Amnezia UDP port in the VPS and
-  provider firewalls. Ports 80 and 443 must be free for bundled Caddy, or use
-  [an existing host Nginx proxy](#existing-host-nginx-proxy). Restrict SSH access.
+- Initially allow TCP 22 for setup, as well as TCP 80 and 443 and the selected
+  Amnezia UDP port in the VPS and provider firewalls. Restrict SSH access.
+  After setup, follow [SSH to the VPS over Tailscale](#ssh-to-the-vps-over-tailscale)
+  and [private GitHub deployment](#private-github-deployment) before closing
+  public port 22.
+  Ports 80 and 443 must be free for bundled Caddy, or use
+  [an existing host Nginx proxy](#existing-host-nginx-proxy).
 - The VPS must be able to reach the Tailscale public DERP map over HTTPS.
   Headscale uses public DERP relays when direct connections fail.
 
@@ -26,11 +31,16 @@ and reverse proxy setup is community-supported rather than officially supported.
 The `Deploy VPN services` workflow deploys pushes to `main` and can also be
 started manually on `main`. Complete these steps before the first deployment:
 
+The workflow initially connects over public SSH. After the first deployment,
+enroll the VPS in Headscale and configure
+[private GitHub deployment](#private-github-deployment) before closing public
+port 22. Private mode enrolls an ephemeral runner in Headscale for each run.
+
 1. **Prepare the repository and VPS.** Put this repository, including
    `.github/workflows/deploy.yml`, on the `main` branch of a GitHub repository
    you can administer. If using a fork, enable Actions in its Actions tab.
    Ensure repository Actions settings permit the workflow and its pinned
-   `actions/checkout` action.
+   `actions/checkout` and Tailscale actions.
 
    Provision the VPS described in [Prerequisites](#prerequisites), including
    DNS and firewall rules. Install Docker Engine and the Compose v2 plugin
@@ -162,7 +172,8 @@ started manually on `main`. Complete these steps before the first deployment:
    run fails, check its Actions logs, SSH access and host key, `.env`, firewall
    rules, and the service logs described in [Operations](#operations).
 
-The workflow transfers only Compose and proxy/Headscale configuration, validates the
+The workflow transfers only Compose and proxy/Headscale configuration, including
+the optional access policy, validates the
 Compose file, pulls images and recreates containers. It leaves `.env` and
 Docker volumes on the VPS; recreation causes a brief interruption. Changes to
 `.env` require another deployment. Protect the `main` branch and deployment
@@ -262,9 +273,9 @@ docker compose ps
 
 Tailscale and AmneziaVPN are separate clients for separate services:
 
-- **Tailscale + Headscale:** connects your enrolled devices to each other.
-  This setup does not make the VPS a Tailscale exit node or route your Internet
-  traffic through it.
+- **Tailscale + Headscale:** connects enrolled devices and, after
+  [exit-node setup](#tailscale-full-vpn-with-the-vps-exit-node), can route
+  their Internet traffic through the VPS.
 - **AmneziaVPN + AmneziaWG:** routes IPv4 Internet traffic through the VPS.
   Import the generated peer configuration; do not use the app's SSH server
   installation wizard against this Compose deployment.
@@ -272,6 +283,16 @@ Tailscale and AmneziaVPN are separate clients for separate services:
 Disconnect the other VPN while setting up and testing each client, especially
 on iOS, where activating one personal VPN can disconnect another. Menu labels
 can vary slightly between app versions.
+
+Choose either AmneziaVPN or the Tailscale exit node for full-tunnel traffic.
+Tailscale also connects enrolled devices, including for SSH. Running
+both at once is not guaranteed: another VPN's routing or firewall rules can
+block Tailscale, and iOS generally permits only one active personal VPN.
+Disconnect AmneziaVPN when using the Tailscale exit node. On macOS, if using
+AmneziaVPN alongside Tailscale without an exit node, test both the SSH
+connection and public IP before relying on them.
+See [Tailscale's other-VPN guidance](https://tailscale.com/docs/reference/faq/other-vpns).
+AmneziaWG's IPv6 limitation described below still applies.
 
 ### Tailscale: prepare Headscale once
 
@@ -373,7 +394,8 @@ can vary slightly between app versions.
 
    Replace `IPHONE_TAILSCALE_IP` with that address. MagicDNS is disabled, so use
    Tailscale IP addresses rather than expecting device names to resolve.
-   The VPS runs Headscale but is not itself a Tailscale peer in this stack.
+   The VPS runs Headscale but is not itself a Tailscale peer in this stack;
+   enroll its host separately to [SSH over Tailscale](#ssh-to-the-vps-over-tailscale).
 
 For non-interactive Mac enrollment, create a pre-authentication key on the VPS:
 
@@ -391,6 +413,327 @@ See the [Headscale v0.27.1 guide](https://github.com/juanfont/headscale/blob/v0.
 [Tailscale custom-server instructions](https://tailscale.com/docs/how-to/set-up-custom-coordination-server),
 and [macOS CLI instructions](https://tailscale.com/kb/1080/cli) for upstream details.
 
+### SSH to the VPS over Tailscale
+
+This uses the existing Headscale server and ordinary OpenSSH over the encrypted
+Tailscale network, not the separate Tailscale SSH feature. The VPS host needs
+its own Tailscale client; running Headscale in Docker does not enroll the host.
+The example assumes Linux with systemd, OpenSSH listening on port 22, and a
+Mac already enrolled in the same Headscale network as above. The workflow and
+bundled policy require port 22 on the private interface; a different SSH port
+requires adapting both before following this guide.
+
+**Before starting:** Keep your current public SSH session open throughout, and
+confirm you can access your provider's out-of-band console for recovery.
+Headscale and its HTTPS proxy must remain available, including after a VPS
+reboot. If Headscale, Tailscale, or the VPS's node authorization fails, use the
+provider console to diagnose or temporarily restore restricted public SSH.
+Complete [private GitHub deployment](#private-github-deployment) and verify a
+successful run before closing public SSH.
+
+1. **Enroll the VPS host.** In the existing VPS session, install the host
+   client using the [official Linux package instructions](https://tailscale.com/docs/install/linux)
+   for your distribution. Do not install it inside the Headscale container.
+   Start enrollment, replacing the hostname:
+
+   ```sh
+   sudo systemctl enable --now tailscaled
+   sudo tailscale up --login-server=https://YOUR_HEADSCALE_DOMAIN
+   ```
+
+   Open the URL printed by the command on your Mac. In a second VPS terminal
+   or the provider console, register the displayed machine key with the
+   existing Headscale user (here `alice`):
+
+   ```sh
+   cd /opt/vpnservices
+   docker compose exec headscale headscale nodes register --user alice --key YOUR_MACHINE_KEY
+   docker compose exec headscale headscale nodes list
+   ```
+
+   The `tailscale up` command should finish successfully. On the VPS, record
+   its private address and confirm its status:
+
+   ```sh
+   tailscale ip -4
+   tailscale status
+   systemctl is-active tailscaled
+   ```
+
+   Use the VPS's `100.x.y.z` address as `VPS_TAILSCALE_IP` below.
+
+2. **Verify SSH privately before changing firewalls.** On the VPS console,
+   obtain the existing OpenSSH host-key fingerprint:
+
+   ```sh
+   ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+   ```
+
+   From a new Mac terminal, with Tailscale connected to the same Headscale
+   server, define the `tailscale` alias from the macOS section above if using
+   the App Store app, then run:
+
+   ```sh
+   tailscale ping VPS_TAILSCALE_IP
+   ssh -o HostKeyAlgorithms=ssh-ed25519 VPS_USER@VPS_TAILSCALE_IP
+   ```
+
+   Replace the placeholders with the VPS address and your existing Linux
+   account. On the first connection to this address, compare the SSH host-key
+   fingerprint with the one from the trusted console before accepting it.
+   Authenticate with your existing SSH key; use `-i /path/to/private_key` if
+   needed. Ensure OpenSSH accepts that account and key, and keep public-key
+   authentication enabled. A successful ping alone does not test SSH.
+   Disconnect this new session and reconnect once to verify it works.
+
+   The initial Headscale configuration allows enrolled devices to communicate.
+   Network access is separate from OpenSSH account and key authorization. The
+   private deployment instructions enable a more restrictive access policy.
+
+3. **Configure and test private deployment.** Follow
+   [private GitHub deployment](#private-github-deployment) now, then return
+   here. Do not close public SSH until the private workflow run succeeds.
+
+4. **Close public SSH, without blocking the tunnel.** Keep the original SSH
+   session and console available. First review both the provider firewall and
+   host firewall, including IPv6, for broad or source-specific rules allowing
+   SSH. At the provider, block *all* inbound public TCP 22 access and remove
+   conflicting allowances, including broader rules that include port 22, for
+   IPv4 and IPv6. Keep TCP 80/443 and the Amnezia UDP port accessible as required.
+   Do not block Tailscale's outbound traffic or any UDP rules needed by your
+   network; direct connections may otherwise fall back to DERP relays.
+
+   For an existing **UFW-managed Ubuntu/Debian host**, inspect the rules and
+   allow SSH on the Tailscale interface before removing public SSH allowances:
+
+   ```sh
+   sudo ufw status numbered
+   sudo ufw allow in on tailscale0 to any port 22 proto tcp
+   sudo ufw status numbered
+   sudo ufw status verbose
+   ```
+
+   Remove each public SSH allow rule by its current number with
+   `sudo ufw delete NUMBER`, checking `sudo ufw status numbered` again after
+   every deletion because numbers change. Also review broader allow rules that
+   include TCP 22, including IPv6 rules, and replace them with narrower rules
+   as appropriate. Confirm UFW is active with a default deny incoming policy
+   and that the required public service rules remain. Do not blindly enable or
+   reset UFW on a host with an existing firewall: reconcile its rules first.
+   If UFW is inactive or you use another firewall, configure equivalent rules
+   for that firewall before relying on it. Docker-published ports can bypass
+   UFW, so also inspect provider and Docker firewall rules; do not assume UFW
+   alone blocks a container publishing port 22.
+
+5. **Test both paths.** From a new Mac terminal, reconnect to
+   `VPS_USER@VPS_TAILSCALE_IP` over Tailscale and verify an actual SSH login.
+   Separately, from an external network with Tailscale and AmneziaVPN
+   disconnected, test every VPS public IPv4 address:
+
+   ```sh
+   nc -vz -w 5 VPS_PUBLIC_IPV4 22
+   ```
+
+   The connection must fail or time out, not reach SSH. Repeat with
+   `nc -6 -vz -w 5 VPS_PUBLIC_IPV6 22` for every public IPv6 address, if
+   applicable. If any public connection succeeds, review all provider, host,
+   and Docker rules before treating SSH as private. Also verify the Headscale
+   HTTPS health endpoint and AmneziaVPN still work.
+
+After confirming console recovery, test again after a planned VPS reboot:
+Headscale, its proxy, `tailscaled`, and OpenSSH must all recover. Keep the
+provider console as a recovery path, especially if a node expires or requires
+re-enrollment. No additional public SSH exception is needed for routine access.
+
+### Private GitHub deployment
+
+Complete the VPS enrollment and private SSH test above first. Keep the public
+session and provider console available. The first workflow deployment must
+already have copied the current Compose files and `headscale/policy.json` to
+the VPS. The steps below switch subsequent runs from public SSH to an ephemeral
+Headscale node and ordinary OpenSSH; they do not enable Tailscale SSH.
+
+1. **Enable the bundled access policy.** This is an intentional change from the
+   default allow-all policy. Untagged devices can reach one another, access the
+   VPS on TCP 22, and use exit nodes; `tag:ci` devices can only initiate TCP 22
+   to `tag:vps`. Other tagged devices are not allowed by this example. Review
+   and adapt the policy first if you already have tagged nodes, subnet routes,
+   or a custom policy. Tag ownership is empty: assign these tags only through
+   the Headscale administrator, not client-requested tags.
+
+   From the VPS, validate the deployed policy:
+
+   ```sh
+   cd /opt/vpnservices
+   docker compose exec headscale headscale policy check --file /etc/headscale/policy.json
+   ```
+
+   Add `HEADSCALE_POLICY_PATH=/etc/headscale/policy.json` to
+   `/opt/vpnservices/.env`, then recreate only Headscale:
+
+   ```sh
+   docker compose up -d --wait headscale
+   docker compose logs --tail=50 headscale
+   docker compose exec headscale headscale policy get
+   docker compose exec headscale headscale nodes list
+   ```
+
+   Check for policy errors, confirm `policy get` shows the expected policy,
+   and confirm the VPS node's ID. Assign `tag:vps` to
+   **only the VPS host node**, replacing `VPS_NODE_ID`:
+
+   ```sh
+   docker compose exec headscale headscale nodes tag --identifier VPS_NODE_ID --tags tag:vps
+   docker compose exec headscale headscale nodes list --tags
+   ```
+
+   Tagging replaces the node's existing forced tags; adapt this step if it
+   already has tags. Verify private SSH from the Mac again. For recovery, use
+   the provider console to remove `HEADSCALE_POLICY_PATH` from `.env` and
+   recreate Headscale. That temporarily restores the default allow-all policy.
+   Policy changes need a Headscale reload or restart; deployments recreate it.
+
+2. **Create a runner enrollment key.** Choose an existing Headscale user ID
+   from `docker compose exec headscale headscale users list`, then create a
+   reusable, ephemeral, CI-tagged key, replacing `USER_ID`:
+
+   ```sh
+   docker compose exec headscale headscale preauthkeys create \
+     --user USER_ID --reusable --ephemeral --tags tag:ci --expiration 720h
+   ```
+
+   Copy the resulting secret directly into GitHub repository **Settings >
+   Secrets and variables > Actions > Secrets** as `HEADSCALE_AUTH_KEY`.
+   Anyone holding it can enroll devices as `tag:ci` until it expires or is
+   revoked. Limit who can change workflows and access secrets; rotate the key
+   before expiry, and expire a compromised key using `headscale preauthkeys
+   expire`. Expiring a key does not remove previously enrolled nodes: inspect
+   and delete compromised nodes separately. Ephemeral nodes are removed after
+   logout or the configured inactivity timeout.
+
+3. **Update the workflow target.** On the Mac, collect the OpenSSH host key
+   for the VPS's Tailscale address:
+
+   ```sh
+   ssh-keyscan -t ed25519 VPS_TAILSCALE_IP > ~/.ssh/vpnservices_tailscale_known_hosts
+   ssh-keygen -lf ~/.ssh/vpnservices_tailscale_known_hosts
+   ```
+
+   Compare the fingerprint with the trusted VPS console fingerprint from the
+   SSH setup; stop on a mismatch. Set the existing GitHub secret `VPS_HOST` to
+   the VPS's Tailscale IPv4 address and `VPS_KNOWN_HOSTS` to the complete
+   verified line from that file. Keep `VPS_USER` and `VPS_SSH_KEY` unchanged.
+   Avoid starting a deployment while changing these settings.
+
+   In **Secrets and variables > Actions > Variables**, set `HEADSCALE_URL` to
+   `https://YOUR_HEADSCALE_DOMAIN` and `DEPLOY_TRANSPORT` to `tailscale`.
+   The URL must be HTTPS with a hostname and optional port, without a path.
+   With the transport unset or set to `public`, the workflow retains the
+   original public SSH behavior; an invalid transport fails. Private mode
+   requires a Tailscale IPv4 target and does not fall back to public SSH.
+
+4. **Test the transition.** Run **Actions > Deploy VPN services > Run
+   workflow** on `main`. Confirm the Headscale join and deployment succeed,
+   then verify the VPS containers and private SSH again. The action logs out
+   the ephemeral runner at job completion; check `headscale nodes list` if
+   troubleshooting. If enrollment fails, check the key's expiry, tags, URL,
+   Headscale policy, runner logs, and VPS reachability. If the run succeeds,
+   return to the SSH instructions and close public port 22, then run another
+   deployment to verify the closed-port configuration.
+
+The workflow pins the Tailscale action and client version. Review updates and
+Headscale client compatibility together. The deployment SSH key and runner
+enrollment key are separate credentials; the Docker-enabled deployment account
+has effectively root privileges even though the runner's network ACL is narrow.
+
+### Tailscale full VPN with the VPS exit node
+
+Complete VPS enrollment and the private deployment transition first. Tailscale
+exit-node traffic is separate from the AmneziaWG container. The example uses
+the Linux VPS host as the exit node and requires working public IPv4 **and**
+IPv6 egress for dual-stack Internet access. Check with your provider before
+proceeding; do not claim dual-stack protection merely because the exit node is
+advertised. Enabling forwarding affects the host, not just the VPN.
+
+1. **Enable host IP forwarding.** Keep console access available. Check for an
+   existing forwarding configuration and firewall rules first; do not overwrite
+   them. For a systemd Linux host, create or edit an appropriate file under
+   `/etc/sysctl.d/`, for example with `sudoedit
+   /etc/sysctl.d/99-vpnservices-tailscale.conf`, and include:
+
+   ```text
+   net.ipv4.ip_forward = 1
+   net.ipv6.conf.all.forwarding = 1
+   ```
+
+   Apply and verify:
+
+   ```sh
+   sudo sysctl -p /etc/sysctl.d/99-vpnservices-tailscale.conf
+   sysctl net.ipv4.ip_forward net.ipv6.conf.all.forwarding
+   ```
+
+   Enabling IPv6 forwarding can disable router-advertisement-based default
+   routes. If the provider uses router advertisements, configure the external
+   interface to accept them while forwarding according to the provider's
+   instructions, then verify the VPS still has working IPv6. Check host and
+   provider firewall forwarding/NAT policies as well; do not reset existing
+   firewall or Docker rules. Ensure your firewall denies unintended forwarding
+   by default. Tailscale manages its own NAT in normal Linux kernel networking
+   mode, but restrictive forwarding rules can still block the exit node.
+
+2. **Advertise and approve the exit node.** On the VPS:
+
+   ```sh
+   sudo tailscale set --advertise-exit-node
+   cd /opt/vpnservices
+   docker compose exec headscale headscale nodes list-routes
+   ```
+
+   Find the VPS host's node ID and its advertised `0.0.0.0/0` and `::/0`
+   routes. Approve the exit node, replacing `VPS_NODE_ID`:
+
+   ```sh
+   docker compose exec headscale headscale nodes approve-routes \
+     --identifier VPS_NODE_ID --routes 0.0.0.0/0
+   docker compose exec headscale headscale nodes list-routes
+   ```
+
+   Headscale approves both default routes together. `approve-routes` replaces
+   the node's approved route list: if it already serves subnet routes, include
+   those existing routes in the comma-separated list. Confirm both default
+   routes are approved and available. The bundled policy permits untagged
+   member devices to use exit nodes, not the CI runner.
+
+3. **Select the VPS on each device.** Disconnect AmneziaVPN first. On macOS,
+   open the Tailscale menu, choose **Exit Nodes**, then select the VPS. On iOS,
+   open Tailscale, choose **Exit Node**, and select the VPS. Each device opts
+   in separately; selecting **None** stops exit-node routing while preserving
+   Tailscale device-to-device access. Leave local-network access off unless
+   needed and trusted. See [Tailscale's exit-node client guide](https://tailscale.com/docs/features/exit-nodes/use).
+
+4. **Verify on both Mac and iPhone.** With the exit node selected, browse and
+   use an IP-check service that reports both IPv4 and IPv6. IPv4 must be the
+   VPS's public egress address; any working IPv6 must be the VPS's egress
+   address, not the client network's. On the Mac, also test:
+
+   ```sh
+   curl -4 --fail https://icanhazip.com
+   curl -6 --fail https://icanhazip.com
+   ```
+
+   Compare with the VPS's own public egress addresses. Repeat on Wi-Fi and
+   cellular where available, including an IPv6-capable network. If IPv6
+   fails, leaks, or cannot be verified, do not rely on this as a dual-stack
+   full VPN; fix VPS IPv6 and firewall routing first. Check DNS resolution
+   and test after reconnecting and rebooting. Exit-node selection, DNS, and
+   local-network exceptions can affect privacy; turning Tailscale off or
+   choosing **None** stops tunnelling. Do not assume a kill switch without
+   testing your particular client and network.
+
+See [Headscale's exit-node instructions](https://headscale.net/0.27.1/ref/routes/#exit-node)
+and [Tailscale's Linux forwarding guidance](https://tailscale.com/docs/features/exit-nodes/how-to/setup).
+
 ### AmneziaVPN: prepare one configuration per device
 
 1. Install a current official [AmneziaVPN release](https://amnezia.org/downloads)
@@ -404,7 +747,9 @@ and [macOS CLI instructions](https://tailscale.com/kb/1080/cli) for upstream det
    can disrupt each other's connection.
 3. On the Mac, open Terminal and download the generated files over SSH.
    Replace `VPS_USER` and `VPS_HOST` with your normal VPS SSH login, using its
-   verified host key and your usual SSH key/options. Use new destination
+   verified host key and your usual SSH key/options. After closing public SSH,
+   connect Tailscale first and use the VPS's Tailscale IPv4 address as
+   `VPS_HOST`. Use new destination
    filenames so you do not overwrite existing configurations:
 
    ```sh
