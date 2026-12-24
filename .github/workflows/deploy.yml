@@ -18,12 +18,36 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Validate deployment transport
+        env:
+          DEPLOY_TRANSPORT: ${{ vars.DEPLOY_TRANSPORT }}
+          HEADSCALE_URL: ${{ vars.HEADSCALE_URL }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          set -euo pipefail
+          case "$DEPLOY_TRANSPORT" in
+            ""|public) ;;
+            tailscale)
+              [[ "$HEADSCALE_URL" =~ ^https://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?$ ]]
+              python3 -c 'import ipaddress, os, sys; ip = ipaddress.ip_address(os.environ["VPS_HOST"]); sys.exit(0 if ip in ipaddress.ip_network("100.64.0.0/10") else "VPS_HOST must be a Tailscale IPv4 address")'
+              ;;
+            *) echo "DEPLOY_TRANSPORT must be public or tailscale" >&2; exit 1 ;;
+          esac
+      - name: Join Headscale
+        if: ${{ vars.DEPLOY_TRANSPORT == 'tailscale' }}
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          authkey: ${{ secrets.HEADSCALE_AUTH_KEY }}
+          version: 1.104.4
+          args: --login-server=${{ vars.HEADSCALE_URL }} --accept-routes=false --accept-dns=false
+          use-cache: 'false'
       - name: Deploy over SSH
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          DEPLOY_TRANSPORT: ${{ vars.DEPLOY_TRANSPORT }}
         run: |
           set -euo pipefail
           [[ "$VPS_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
@@ -33,9 +57,26 @@ jobs:
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
           printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
-          tar -czf - compose.yaml compose.nginx.yaml headscale/config.yaml headscale/Caddyfile headscale/nginx.conf |
+          if [[ "$DEPLOY_TRANSPORT" == tailscale ]]; then
+            connected=false
+            for attempt in {1..12}; do
+              if ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes \
+                -o ConnectTimeout=10 -o StrictHostKeyChecking=yes \
+                -o UserKnownHostsFile=~/.ssh/known_hosts "$VPS_USER@$VPS_HOST" true; then
+                connected=true
+                break
+              fi
+              echo "Private SSH not ready (attempt $attempt/12)" >&2
+              sleep 5
+            done
+            if [[ "$connected" != true ]]; then
+              echo "Could not connect to the VPS over Tailscale" >&2
+              exit 1
+            fi
+          fi
+          tar -czf - compose.yaml compose.nginx.yaml headscale/config.yaml headscale/policy.json headscale/Caddyfile headscale/nginx.conf |
             ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes \
-              -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
+              -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
               "$VPS_USER@$VPS_HOST" '
                 set -eu
                 cd /opt/vpnservices
